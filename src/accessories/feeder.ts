@@ -1,5 +1,20 @@
 import { PlatformAccessory } from 'homebridge';
 import { PetkitBridgePlatform } from '../platform';
+import { BridgeDevice, FeedAmounts } from '../bridgeClient';
+
+/** Plugin config key that sets each request field. */
+const CONFIG_KEY_FOR: Record<keyof FeedAmounts, string> = {
+  amount: 'feedAmount',
+  amount1: 'feedAmountHopper1',
+  amount2: 'feedAmountHopper2',
+};
+
+/** "amount1=5, amount2=3" for log lines. */
+function describeAmounts(amounts: FeedAmounts): string {
+  return Object.entries(amounts)
+    .map(([key, value]) => `${key}=${value}`)
+    .join(', ');
+}
 
 /**
  * Feeder -> a stateless Switch: turning it on dispenses one feed and the
@@ -72,49 +87,78 @@ export class FeederAccessory {
   }
 
   /**
-   * Dispenses food. If the bridge rejects the configured amount, the error
-   * lists the model's valid values (e.g. d4h only accepts 10..50): parse
-   * them and retry once with the smallest, so the button works out of the
-   * box on any model. A log line suggests fixing "feedAmount" in config.
+   * Dispenses food. Single-hopper feeders get `amount` = feedAmount.
+   * Dual-hopper feeders (flagged by petkit-bridge 1.6.0+) get `amount1` =
+   * feedAmountHopper1 and `amount2` = feedAmountHopper2, each left out when
+   * set to 0. If the bridge rejects an amount, its error lists the model's
+   * valid values (e.g. d4h accepts only 10, 20, 30, 40 or 50): each invalid
+   * amount is replaced with the smallest valid one and the request is
+   * retried once.
    */
   private async dispense(
     accessory: PlatformAccessory,
-    device: { id: number | string },
+    device: BridgeDevice,
   ): Promise<void> {
-    const amount = this.platform.feedAmount;
-    try {
-      await this.platform.client.feed(device.id, amount);
-      this.platform.log.info(
-        '[%s] feed dispensed (amount=%d)',
+    const amounts = this.feedAmounts(device);
+    if (Object.keys(amounts).length === 0) {
+      this.platform.log.error(
+        '[%s] feed skipped: "feedAmountHopper1" and "feedAmountHopper2" are both 0. ' +
+          'Set at least one of them in the plugin config.',
         accessory.displayName,
-        amount,
+      );
+      throw new this.platform.api.hap.HapStatusError(
+        this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+      );
+    }
+    try {
+      await this.platform.client.feed(device.id, amounts);
+      this.platform.log.info(
+        '[%s] feed dispensed (%s)',
+        accessory.displayName,
+        describeAmounts(amounts),
       );
       return;
     } catch (err) {
-      const fallback = this.extractSmallestValidAmount(String(err));
-      if (fallback === undefined || fallback === amount) {
+      const message = String(err);
+      if (amounts.amount !== undefined && message.includes('dual hopper feeder')) {
+        // Bridge older than 1.6.0: it doesn't flag dual-hopper feeders in
+        // /devices and can't dispense on them, so a retry can't help.
+        this.platform.log.error(
+          '[%s] feed failed: this feeder has two hoppers, which needs ' +
+            'petkit-bridge 1.6.0 or later. Bridge response: %s',
+          accessory.displayName,
+          message,
+        );
+        throw new this.platform.api.hap.HapStatusError(
+          this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
+        );
+      }
+      const retry = this.retryAmounts(amounts, message);
+      if (retry === undefined) {
         this.platform.log.error(
           '[%s] feed failed: %s',
           accessory.displayName,
-          String(err),
+          message,
         );
         throw new this.platform.api.hap.HapStatusError(
           this.platform.api.hap.HAPStatus.SERVICE_COMMUNICATION_FAILURE,
         );
       }
       this.platform.log.warn(
-        '[%s] amount=%d rejected by the bridge; retrying with %d. ' +
-          'Set "feedAmount" to a valid value in the plugin config to silence this.',
+        '[%s] %s rejected by the bridge; retrying with %s. ' +
+          'Set %s to %s in the plugin config to silence this.',
         accessory.displayName,
-        amount,
-        fallback,
+        describeAmounts(amounts),
+        describeAmounts(retry.amounts),
+        retry.configKeys.map((key) => `"${key}"`).join(' and '),
+        retry.configKeys.length > 1 ? 'valid values' : 'a valid value',
       );
       try {
-        await this.platform.client.feed(device.id, fallback);
+        await this.platform.client.feed(device.id, retry.amounts);
         this.platform.log.info(
-          '[%s] feed dispensed (amount=%d)',
+          '[%s] feed dispensed (%s)',
           accessory.displayName,
-          fallback,
+          describeAmounts(retry.amounts),
         );
       } catch (err2) {
         this.platform.log.error(
@@ -129,13 +173,55 @@ export class FeederAccessory {
     }
   }
 
+  /** Request body for this feeder, from the plugin config. */
+  private feedAmounts(device: BridgeDevice): FeedAmounts {
+    if (device.dual_hopper === true) {
+      const amounts: FeedAmounts = {};
+      if (this.platform.feedAmountHopper1 > 0) {
+        amounts.amount1 = this.platform.feedAmountHopper1;
+      }
+      if (this.platform.feedAmountHopper2 > 0) {
+        amounts.amount2 = this.platform.feedAmountHopper2;
+      }
+      return amounts;
+    }
+    return { amount: this.platform.feedAmount };
+  }
+
   /**
-   * Pulls the smallest valid amount out of a bridge error message like
-   * {"error": "...", "valid_values": [10, 20, 30]} (or the Italian
-   * "valori_validi" from older bridge builds).
+   * Builds the retry body: every amount the model doesn't accept is
+   * replaced with the smallest valid value. Returns undefined when the
+   * error carries no valid values or no amount needs changing (the
+   * rejection had another cause, so retrying would fail the same way).
    */
-  private extractSmallestValidAmount(message: string): number | undefined {
-    const m = message.match(/(?:valid_values|valori_validi)"?\s*:\s*\[([\d,\s]+)\]/);
+  private retryAmounts(
+    amounts: FeedAmounts,
+    message: string,
+  ): { amounts: FeedAmounts; configKeys: string[] } | undefined {
+    const valid = this.extractValidAmounts(message);
+    if (valid === undefined) {
+      return undefined;
+    }
+    const smallest = Math.min(...valid);
+    const retry: FeedAmounts = { ...amounts };
+    const configKeys: string[] = [];
+    for (const key of Object.keys(retry) as Array<keyof FeedAmounts>) {
+      const value = retry[key];
+      if (value !== undefined && value > 0 && !valid.includes(value)) {
+        retry[key] = smallest;
+        configKeys.push(CONFIG_KEY_FOR[key]);
+      }
+    }
+    return configKeys.length ? { amounts: retry, configKeys } : undefined;
+  }
+
+  /**
+   * Pulls the valid amounts out of a bridge error such as
+   * {"error": "...", "valid_values": [10, 20, 30]}. Zero is left out: it is
+   * never a useful amount to dispense.
+   */
+  private extractValidAmounts(message: string): number[] | undefined {
+    const m = message.match(/valid_values"?\s*:\s*\[([\d,\s]+)\]/);
     if (!m) {
       return undefined;
     }
@@ -143,7 +229,7 @@ export class FeederAccessory {
       .split(',')
       .map((s) => parseInt(s.trim(), 10))
       .filter((n) => Number.isFinite(n) && n > 0);
-    return values.length ? Math.min(...values) : undefined;
+    return values.length ? values : undefined;
   }
 
   /** Fires the Meal sensor (no-op when disabled). */

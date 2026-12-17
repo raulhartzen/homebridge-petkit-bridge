@@ -7,10 +7,20 @@
 
 export interface BridgeDevice {
   camera?: boolean;
+  /** True for feeders with two hoppers (petkit-bridge 1.6.0 and later). */
+  dual_hopper?: boolean;
   id: number | string;
+  /** PetKit model code, e.g. "d4h" or "d4sh" (petkit-bridge 1.6.0 and later). */
+  model?: string | null;
   name?: string;
   type?: string;
 }
+
+/**
+ * Body of POST /device/{id}/feed: `amount` for single-hopper feeders,
+ * `amount1` / `amount2` for dual-hopper feeders (0 skips that hopper).
+ */
+export type FeedAmounts = Partial<Record<'amount' | 'amount1' | 'amount2', number>>;
 
 export interface BridgeEvent {
   source: 'litter' | 'feeder';
@@ -120,8 +130,8 @@ export class BridgeClient {
   }
 
   /** POST /device/{id}/feed — dispense food. */
-  async feed(id: number | string, amount: number): Promise<void> {
-    await this.request('POST', `/device/${id}/feed`, { amount });
+  async feed(id: number | string, amounts: FeedAmounts): Promise<void> {
+    await this.request('POST', `/device/${id}/feed`, amounts);
   }
 
   /**

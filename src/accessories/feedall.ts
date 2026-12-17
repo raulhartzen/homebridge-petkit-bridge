@@ -4,9 +4,10 @@ import { PetkitBridgePlatform } from '../platform';
 /**
  * Virtual "Feed All" accessory: one momentary switch that dispenses on
  * every single-hopper feeder at once via the bridge's /feed-all endpoint.
- * Created only when at least two feeders are discovered (with a single
- * feeder it would just duplicate its Feed switch).
- * Partial success does not fail the switch (food WAS dispensed somewhere);
+ * Created only when at least two single-hopper feeders are discovered (with
+ * a single feeder it would just duplicate its Feed switch).
+ * Partial success does not fail the switch (food was dispensed on at least
+ * one feeder);
  * per-feeder failures are logged as warnings. Only a total failure throws.
  */
 export class FeedAllAccessory {

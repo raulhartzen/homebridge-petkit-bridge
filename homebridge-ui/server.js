@@ -1,17 +1,53 @@
 'use strict';
 
 // Custom UI backend for the Homebridge config screen.
-//   /discover  probes the usual addresses for a running bridge (no token
-//              needed: /healthz is unauthenticated) so users who already
-//              installed the bridge do not have to type anything.
+//   /discover  probes this host (loopback and its own LAN addresses) for a
+//              running bridge. No token is needed: /healthz is
+//              unauthenticated.
 //   /test      calls /devices with the values currently in the form, so the
 //              URL and token can be verified before saving.
+//   /cameras   checks that go2rtc is reachable and counts the registered
+//              camera streams.
 const os = require('os');
 const { HomebridgePluginUiServer, RequestError } = require('@homebridge/plugin-ui-utils');
 
 const TIMEOUT_MS = 8000;
 const PROBE_TIMEOUT_MS = 1200;
 const DEFAULT_PORT = 8787;
+
+/**
+ * Minimum bridge version for each feature that needs one. Only bridges that
+ * report a version (1.6.0 and later) are checked against this list.
+ */
+const NEEDS = [
+  { key: 'cameras', since: '1.3.0', label: 'native cameras' },
+  { key: 'audio', since: '1.4.0', label: 'camera audio' },
+];
+
+/** Compare dotted versions: -1, 0 or 1. Non-numeric suffixes are ignored. */
+function cmpVersion(a, b) {
+  const pa = String(a).split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b).split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i += 1) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) {
+      return (pa[i] || 0) < (pb[i] || 0) ? -1 : 1;
+    }
+  }
+  return 0;
+}
+
+/**
+ * Which enabled features the bridge at this version is too old for. A bridge
+ * that reports no version (older than 1.6.0) is not checked.
+ */
+function missingFeatures(version, wanted) {
+  if (!version) {
+    return [];
+  }
+  return NEEDS
+    .filter((n) => wanted.includes(n.key) && cmpVersion(version, n.since) < 0)
+    .map((n) => ({ label: n.label, since: n.since }));
+}
 
 function normalizeUrl(raw) {
   let url = String(raw || '').trim();
@@ -57,11 +93,11 @@ class PetkitBridgeUiServer extends HomebridgePluginUiServer {
         return null;
       }
       const body = await res.json();
-      // /healthz always reports these two fields; anything else is not us.
+      // /healthz always includes session_ok. A reply without it is not petkit-bridge.
       if (typeof body !== 'object' || body === null || !('session_ok' in body)) {
         return null;
       }
-      return { url, sessionOk: Boolean(body.session_ok) };
+      return { url, sessionOk: Boolean(body.session_ok), version: body.version || null };
     } catch {
       return null;
     } finally {
@@ -123,7 +159,7 @@ class PetkitBridgeUiServer extends HomebridgePluginUiServer {
     }
   }
 
-  async testConnection({ bridgeUrl, token } = {}) {
+  async testConnection({ bridgeUrl, token, wanted } = {}) {
     const url = normalizeUrl(bridgeUrl);
     if (!url) {
       throw new RequestError('Enter the bridge URL first.', { status: 400 });
@@ -139,7 +175,7 @@ class PetkitBridgeUiServer extends HomebridgePluginUiServer {
       if (res.status === 401 || res.status === 403) {
         throw new RequestError(
           'The bridge is reachable, but it rejected the token. It must match the '
-          + 'BRIDGE_TOKEN value you set when deploying the bridge — you can read it '
+          + 'BRIDGE_TOKEN value you set when deploying the bridge. You can read it '
           + 'back from the bridge\'s environment configuration.',
           { status: res.status },
         );
@@ -151,13 +187,23 @@ class PetkitBridgeUiServer extends HomebridgePluginUiServer {
       if (!Array.isArray(devices)) {
         throw new RequestError('Unexpected reply: this does not look like petkit-bridge.', { status: 502 });
       }
+      let version = null;
+      try {
+        const info = await this.probe(url);
+        version = info ? info.version : null;
+      } catch {
+        version = null;
+      }
       return {
         url,
+        version,
+        tooOldFor: missingFeatures(version, Array.isArray(wanted) ? wanted : []),
         devices: devices.map((d) => ({
           id: d.id,
           name: d.name || `Device ${d.id}`,
           type: d.type || 'unknown',
           camera: Boolean(d.camera),
+          dual_hopper: d.dual_hopper === true,
         })),
       };
     } catch (err) {

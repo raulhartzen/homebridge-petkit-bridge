@@ -19,7 +19,7 @@ import { CameraAccessory } from './accessories/camera';
 
 /**
  * Device-type classification. The bridge's /devices endpoint reports
- * category strings ("feeder", "litter", "waterfountain", ...) — verified
+ * category strings ("feeder", "litter", "waterfountain", ...), as verified
  * in the field on petkit-bridge 1.x. Model codes are kept as a fallback.
  * Non-controllable entries (pets, purifiers) are ignored quietly.
  */
@@ -33,6 +33,8 @@ export interface PetkitBridgeConfig extends PlatformConfig {
   token?: string;
   pollInterval?: number;
   feedAmount?: number;
+  feedAmountHopper1?: number;
+  feedAmountHopper2?: number;
   scoopWait?: number;
   feedName?: string;
   cleanName?: string;
@@ -50,12 +52,20 @@ export interface PetkitBridgeConfig extends PlatformConfig {
   ffmpegPath?: string;
 }
 
+/** Non-negative whole number from the config, or the fallback. */
+function wholeAmount(value: unknown, fallback: number): number {
+  const n = Number(value ?? fallback);
+  return Number.isFinite(n) ? Math.max(0, Math.floor(n)) : fallback;
+}
+
 export class PetkitBridgePlatform implements DynamicPlatformPlugin {
   public readonly Service: typeof Service;
   public readonly Characteristic: typeof Characteristic;
   public readonly client: BridgeClient;
   public readonly pollInterval: number;
   public readonly feedAmount: number;
+  public readonly feedAmountHopper1: number;
+  public readonly feedAmountHopper2: number;
   public readonly scoopWait: number | undefined;
   public readonly feedName: string;
   public readonly cleanName: string;
@@ -99,9 +109,15 @@ export class PetkitBridgePlatform implements DynamicPlatformPlugin {
     const bridgeUrl = config.bridgeUrl ?? '';
     const token = config.token ?? '';
     this.pollInterval = Math.max(15, Number(config.pollInterval ?? 60));
-    // Default 10: the smallest amount accepted by common PetKit feeders
-    // (e.g. d4h validates against [10, 20, 30, 40, 50]).
+    // Default 10: valid on every model (the minimum for d4/d4h, the maximum
+    // for d4s/d4sh).
     this.feedAmount = Math.max(1, Number(config.feedAmount ?? 10));
+    // Dual-hopper feeders (d4s, d4sh) use one amount per hopper instead of
+    // feedAmount; 0 skips that hopper. Default: the smallest amount (1) from
+    // hopper 1 only, since feedAmount's default (10) is the largest value
+    // these models accept.
+    this.feedAmountHopper1 = wholeAmount(config.feedAmountHopper1, 1);
+    this.feedAmountHopper2 = wholeAmount(config.feedAmountHopper2, 0);
     // Seconds the bridge waits before ending a scoop cycle; undefined
     // means "use the bridge default" (~50s, tuned on the Puramax 2).
     this.scoopWait = config.scoopWait !== undefined ? Number(config.scoopWait) : undefined;
@@ -144,12 +160,9 @@ export class PetkitBridgePlatform implements DynamicPlatformPlugin {
   }
 
   /**
-   * Runs discovery, retrying with exponential backoff (30s, 60s, 120s,
-   * 240s, then every 5 minutes) until the bridge answers. This makes the
-   * plugin resilient to boot-order races (e.g. after a power outage,
-   * Homebridge often starts before the machine running petkit-bridge):
-   * instead of giving up until a manual restart, the accessories appear
-   * as soon as the bridge is back.
+   * Runs discovery, retrying with backoff (30s, 60s, 120s, 240s, then
+   * every 5 minutes) until the bridge answers, e.g. when Homebridge starts
+   * before petkit-bridge after a power outage.
    */
   private tryDiscover(attempt: number): void {
     this.discoverDevices()
@@ -193,8 +206,9 @@ export class PetkitBridgePlatform implements DynamicPlatformPlugin {
     // two feeders (with one, it would duplicate its own Feed switch).
     // When disabled (or feeders drop below two) the stale-pruning below
     // removes any cached instance automatically.
+    // The bridge's /feed-all skips dual-hopper feeders, so they don't count.
     const feederCount = devices.filter((d) =>
-      FEEDER_TYPES.has(String(d.type ?? '').toLowerCase()),
+      FEEDER_TYPES.has(String(d.type ?? '').toLowerCase()) && d.dual_hopper !== true,
     ).length;
     if (this.enableFeedAll && feederCount >= 2) {
       this.setupFeedAll(feederCount);
@@ -231,7 +245,7 @@ export class PetkitBridgePlatform implements DynamicPlatformPlugin {
   }
 
   /**
-   * Registers the device's WHEP stream on go2rtc (via its API — the
+   * Registers the device's WHEP stream on go2rtc through its API (the
    * definition is not persisted, so it is re-registered at every
    * discovery) and publishes a native HomeKit camera as an EXTERNAL
    * accessory (cameras pair individually, like camera plugins do).
@@ -265,7 +279,7 @@ export class PetkitBridgePlatform implements DynamicPlatformPlugin {
     this.api.publishExternalAccessories(PLUGIN_NAME, [accessory]);
     this.publishedCameras.add(uuid);
     this.log.info(
-      'Published camera: %s — pair it separately in the Home app ' +
+      'Published camera: %s. Pair it separately in the Home app ' +
         '(Home > + > Add Accessory > More options). The Setup Code is ' +
         'printed by Homebridge below this line and is also shown in the ' +
         'Homebridge UI (it is your main bridge PIN).',
@@ -406,7 +420,7 @@ export class PetkitBridgePlatform implements DynamicPlatformPlugin {
       new FountainAccessory(this, accessory);
     } else {
       this.log.warn(
-        'Device "%s" has unsupported type "%s" — skipped. ' +
+        'Device "%s" has unsupported type "%s", skipped. ' +
           'Open an issue with the output of /device/%s to add support ' +
           '(redact serial numbers, MAC addresses and Wi-Fi fields before posting).',
         name,

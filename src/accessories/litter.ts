@@ -1,16 +1,16 @@
 import { PlatformAccessory } from 'homebridge';
 import { PetkitBridgePlatform } from '../platform';
 
+/** After a manual command, skip polling sync while the device settles. */
+const MAINT_SYNC_GRACE_MS = 90_000;
+
 /**
  * Litter box -> two switches:
  *  - "Clean": momentary, starts a cleaning cycle;
  *  - "Maintenance": stateful, enters/exits maintenance mode; its state is
- *    read from the bridge's /maint-status endpoint (polled on demand and
- *    on an interval so automations stay in sync).
+ *    read from the bridge's /maint-status endpoint (polled at startup and
+ *    every pollInterval so automations stay in sync).
  */
-/** After a manual command, skip polling sync while the device settles. */
-const MAINT_SYNC_GRACE_MS = 90_000;
-
 export class LitterAccessory {
   private maintenanceOn = false;
   private lastCommandAt = 0;
@@ -91,10 +91,8 @@ export class LitterAccessory {
       .onSet(async (value) => {
         const target = Boolean(value);
         const action = target ? 'START' : 'END';
-        // Optimistic update: reflect the requested state immediately, so
-        // the Home app doesn't read a stale "off" while the bridge call
-        // is in flight (which made the switch look momentary and led to
-        // double-START "Device in operation" errors).
+        // Optimistic update: show the requested state while the bridge call
+        // is in flight, so a repeated tap does not send a second START.
         const previous = this.maintenanceOn;
         this.maintenanceOn = target;
         this.lastCommandAt = Date.now();

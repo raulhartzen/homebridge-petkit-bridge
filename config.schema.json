@@ -29,14 +29,28 @@
         "type": "integer",
         "default": 60,
         "minimum": 15,
-        "description": "How often to refresh fountain state and litter maintenance status."
+        "description": "How often to poll the bridge for fountain state, litter maintenance status and pet/meal events."
       },
       "feedAmount": {
         "title": "Feed amount",
         "type": "integer",
         "default": 10,
         "minimum": 1,
-        "description": "Amount dispensed by the Feed switch. Model-specific: e.g. the d4h (Yumshare) accepts 10, 20, 30, 40 or 50. If invalid, the plugin retries once with the smallest value the bridge reports."
+        "description": "Amount dispensed by the Feed switch on single-hopper feeders. Model-specific: e.g. the d4h (Yumshare Solo) accepts 10, 20, 30, 40 or 50. If invalid, the plugin retries once with the smallest value the bridge reports. Dual-hopper feeders use the two settings below instead."
+      },
+      "feedAmountHopper1": {
+        "title": "Feed amount, hopper 1 (dual-hopper feeders)",
+        "type": "integer",
+        "default": 1,
+        "minimum": 0,
+        "description": "Dual-hopper feeders only (d4s, d4sh): amount the Feed switch dispenses from hopper 1, 0 to skip it. These models accept 1 to 10. Requires petkit-bridge 1.6.0 or later."
+      },
+      "feedAmountHopper2": {
+        "title": "Feed amount, hopper 2 (dual-hopper feeders)",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0,
+        "description": "Dual-hopper feeders only (d4s, d4sh): amount the Feed switch dispenses from hopper 2, 0 to skip it. These models accept 1 to 10. Requires petkit-bridge 1.6.0 or later."
       },
       "scoopWait": {
         "title": "Scoop cycle duration (seconds)",
@@ -49,7 +63,7 @@
         "title": "Feed switch name",
         "type": "string",
         "placeholder": "Feed",
-        "description": "Display name of the feeder switch — this is what the Home app shows and what Siri responds to (e.g. 'Eroga cibo'). Leave empty for 'Feed'."
+        "description": "Display name of the feeder switch, as shown in the Home app and used by Siri (e.g. 'Eroga cibo'). Leave empty for 'Feed'."
       },
       "cleanName": {
         "title": "Clean switch name",
@@ -67,25 +81,25 @@
         "title": "Enable \"Feed All\" switch",
         "type": "boolean",
         "default": true,
-        "description": "Adds a single switch that dispenses on ALL feeders at once. Only created when at least two feeders are discovered."
+        "description": "Adds a single switch that dispenses on ALL single-hopper feeders at once (dual-hopper models are skipped by the bridge). Only created when at least two such feeders are discovered."
       },
       "feedAllName": {
         "title": "Feed All switch name",
         "type": "string",
         "placeholder": "Feed All",
-        "description": "Display name of the Feed All switch — what the Home app shows and Siri responds to (e.g. 'Eroga cibo'). Leave empty for 'Feed All'."
+        "description": "Display name of the Feed All switch, as shown in the Home app and used by Siri (e.g. 'Eroga a tutti'). Leave empty for 'Feed All'."
       },
       "enablePetSensors": {
         "title": "Pet activity sensors",
         "type": "boolean",
         "default": true,
-        "description": "Creates a Motion Sensor per pet (named after your pets in the PetKit app): it fires when that pet uses the litter box — great for Home app notifications and automations. Not intrusive: sensors live in the status row, not among controls."
+        "description": "Creates a Motion Sensor per pet (named as in the PetKit app) that fires when the pet uses the litter box or when a feeder attributes a meal to it. Useful for notifications and automations."
       },
       "enableMealSensors": {
         "title": "Meal sensors on feeders",
         "type": "boolean",
         "default": true,
-        "description": "Adds a Motion Sensor to each camera feeder that fires when an eating session is detected."
+        "description": "Adds a Motion Sensor to each feeder that fires when an eating session is detected."
       },
       "mealSensorName": {
         "title": "Meal sensor name",
@@ -116,7 +130,7 @@
         "title": "Camera video codec",
         "type": "string",
         "placeholder": "copy",
-        "description": "ffmpeg video codec. 'copy' (default) passes the H.264 stream through — lowest latency/CPU. Set 'libx264' to transcode if your device's stream misbehaves in Home."
+        "description": "ffmpeg video codec. 'copy' (default) passes the H.264 stream through (lowest latency and CPU). Set 'libx264' to transcode if your device's stream misbehaves in Home."
       },
       "cameraAudio": {
         "title": "Camera audio",
@@ -142,7 +156,7 @@
             ]
           }
         ],
-        "description": "Experimental. Adds the device's audio to the live view. The G.711 audio is transcoded by ffmpeg (needs libfdk_aac or libopus — the Homebridge ffmpeg has both) and requires petkit-bridge v1.4.0+ with PETKIT_CAMERA_AUDIO=1. On some setups enabling it makes the stream restart repeatedly in the Home app; if that happens, set it back to Off."
+        "description": "Experimental. Adds the device's audio to the live view. The G.711 audio is transcoded by ffmpeg (needs libfdk_aac or libopus, both included in ffmpeg-for-homebridge). Requires petkit-bridge 1.4.0+ (audio is on by default there, unless PETKIT_CAMERA_AUDIO=0). On some setups enabling it makes the stream restart repeatedly in the Home app; if that happens, set it back to Off."
       },
       "ffmpegPath": {
         "title": "ffmpeg path",
@@ -176,6 +190,8 @@
       "expanded": true,
       "items": [
         "feedAmount",
+        "feedAmountHopper1",
+        "feedAmountHopper2",
         "scoopWait",
         "enableFeedAll"
       ]

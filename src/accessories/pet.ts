@@ -3,9 +3,9 @@ import { PetkitBridgePlatform } from '../platform';
 
 /**
  * Per-pet virtual Motion Sensor: triggered when the events feed reports a
- * litter-box visit (or, if PetKit's pet detection is enabled on a camera
- * feeder, an attributed meal) for this pet. Motion stays active for
- * `motionResetSeconds`, then clears — enough for Home app notifications
+ * litter-box visit (or, if PetKit's pet detection is enabled on a feeder,
+ * an attributed meal) for this pet. Motion stays active for
+ * `motionResetSeconds`, then clears: enough for Home app notifications
  * and automations ("notify me when the cat uses the litter box").
  */
 export class PetSensorAccessory {

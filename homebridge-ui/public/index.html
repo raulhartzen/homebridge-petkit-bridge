@@ -66,7 +66,7 @@ docker compose up -d</code></div>
 <div class="pkb-panel">
   <h5>Bridge connection</h5>
   <p class="pkb-hint mb-3">
-    Checks that the bridge URL and token below work, and lists the devices it exposes —
+    Checks that the bridge URL and token below work, and lists the devices it exposes,
     without saving anything.
   </p>
   <div class="pkb-actions">
@@ -107,15 +107,26 @@ docker compose up -d</code></div>
     out.innerHTML = '';
     busy('Contacting the bridge…');
     try {
+      const wanted = [];
+      if (config.enableCameras) { wanted.push('cameras'); }
+      if (config.enableCameras && config.cameraAudio && config.cameraAudio !== 'off') { wanted.push('audio'); }
       const res = await homebridge.request('/test', {
         bridgeUrl: config.bridgeUrl,
         token: config.token,
+        wanted,
       });
       setup.classList.add('d-none');
       const cams = res.devices.filter((d) => d.camera).length;
-      dot('ok', `Connected to <code>${esc(res.url)}</code> — ${res.devices.length} device(s)`
-        + `${cams ? `, ${cams} with camera` : ''}`);
-      out.innerHTML = res.devices.length
+      dot('ok', `Connected to <code>${esc(res.url)}</code>`
+        + `${res.version ? ` (bridge ${esc(res.version)})` : ''}`
+        + `: ${res.devices.length} device(s)${cams ? `, ${cams} with camera` : ''}`);
+      if (res.tooOldFor && res.tooOldFor.length) {
+        out.innerHTML = '<p class="pkb-status mt-2 mb-0"><span class="pkb-dot pkb-dot-warn"></span>'
+          + `This bridge (${esc(res.version)}) is too old for: `
+          + res.tooOldFor.map((f) => `${esc(f.label)} (needs ${esc(f.since)}+)`).join(', ')
+          + '. Update the bridge, or turn those options off below.</p>';
+      }
+      out.innerHTML += res.devices.length
         ? '<table class="pkb-devices"><thead><tr><th>Device</th><th>Type</th><th>Camera</th></tr></thead><tbody>'
           + res.devices.map((d) =>
               `<tr><td>${esc(d.name)}</td><td class="pkb-type">${esc(d.type)}</td>`
@@ -157,7 +168,9 @@ docker compose up -d</code></div>
     if (by.feeder.length) {
       items.push([by.feeder.length, 'Feed switch', 'Feed switches', by.feeder.map((d) => d.name)]);
     }
-    if (config.enableFeedAll !== false && by.feeder.length > 1) {
+    // The bridge's /feed-all skips dual-hopper feeders (flagged by bridge 1.6.0+).
+    const feedAllCount = by.feeder.filter((d) => !d.dual_hopper).length;
+    if (config.enableFeedAll !== false && feedAllCount > 1) {
       items.push([1, '"Feed All" switch', '"Feed All" switches', []]);
     }
     if (by.litter.length) {
@@ -171,10 +184,11 @@ docker compose up -d</code></div>
     if (config.enablePetSensors !== false && by.pet.length) {
       items.push([by.pet.length, 'pet sensor', 'pet sensors', by.pet.map((d) => d.name)]);
     }
-    const camDevices = devices.filter((d) => d.camera);
-    if (config.enableMealSensors !== false && camDevices.length) {
-      items.push([camDevices.length, 'meal sensor', 'meal sensors', camDevices.map((d) => d.name)]);
+    // The plugin adds a Meal sensor to every feeder.
+    if (config.enableMealSensors !== false && by.feeder.length) {
+      items.push([by.feeder.length, 'meal sensor', 'meal sensors', by.feeder.map((d) => d.name)]);
     }
+    const camDevices = devices.filter((d) => d.camera);
     if (config.enableCameras && camDevices.length) {
       items.push([camDevices.length, 'camera', 'cameras', camDevices.map((d) => d.name)]);
     }
@@ -187,8 +201,7 @@ docker compose up -d</code></div>
     const skipped = by.other.length
       ? `<p class="pkb-hint mb-0 mt-1">Not exposed: ${esc(by.other.map((d) => d.name).join(', '))}.</p>`
       : '';
-    // Point 3: make the "Switch names" fields concrete by naming the devices
-    // each one will apply to.
+    // Show which devices each "Switch names" field applies to.
     const targets = [];
     if (by.feeder.length) targets.push(`<b>Feed</b> → ${esc(by.feeder.map((d) => d.name).join(', '))}`);
     if (by.litter.length) targets.push(`<b>Clean</b> and <b>Maintenance</b> → ${esc(by.litter.map((d) => d.name).join(', '))}`);
@@ -201,7 +214,7 @@ docker compose up -d</code></div>
         + 'individually in the Home app; the pairing code appears in the Homebridge log at startup.</p>'
       : '';
     summary.innerHTML =
-      `<div class="pkb-summary"><p class="pkb-status mb-1">With these settings, <b>${total} accessor${total === 1 ? 'y' : 'ies'}</b> will be created:</p>`
+      '<div class="pkb-summary"><p class="pkb-status mb-1">With these settings, the Home app will show:</p>'
       + chips + skipped + naming + camNote + '</div>';
   }
 
@@ -222,7 +235,7 @@ docker compose up -d</code></div>
       const allReady = r.registered === r.expected;
       cams.innerHTML =
         `<p class="pkb-status mt-2 mb-0"><span class="pkb-dot pkb-dot-${allReady ? 'ok' : 'warn'}"></span>`
-        + `go2rtc is up at <code>${esc(r.url)}</code> — `
+        + `go2rtc is up at <code>${esc(r.url)}</code>. `
         + (allReady
           ? `${r.registered} camera stream(s) registered.`
           : `${r.registered} of ${r.expected} camera stream(s) registered. `
@@ -257,13 +270,13 @@ docker compose up -d</code></div>
         config.bridgeUrl = pick.url;
         await homebridge.updatePluginConfig([config]);
         homebridge.showSchemaForm();
-        dot('warn', `Found a bridge at <code>${esc(pick.url)}</code> — add the token below`);
+        dot('warn', `Found a bridge at <code>${esc(pick.url)}</code>. Add the token below`);
       } else if (!quiet) {
         dot('ok', `A bridge is running at <code>${esc(pick.url)}</code>`);
       }
       if (!pick.sessionOk) {
-        out.innerHTML = '<p class="pkb-hint mt-2 mb-0">That bridge is up but not logged in to PetKit yet — '
-          + 'check its PetKit credentials and its logs.</p>';
+        out.innerHTML = '<p class="pkb-hint mt-2 mb-0">That bridge is up but not logged in to PetKit yet. '
+          + 'Check its PetKit credentials and its logs.</p>';
       }
     } catch (err) {
       if (!quiet) {

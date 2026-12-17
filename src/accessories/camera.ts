@@ -36,18 +36,30 @@ function reservePort(): Promise<number> {
   });
 }
 
+/** Serve a cached frame instead of re-fetching, if it is younger than this. */
+const SNAPSHOT_FRESH_MS = 10_000;
+/** Beyond this age a cached frame is too stale to use as a fallback. */
+const SNAPSHOT_STALE_MS = 5 * 60_000;
+/** Kept below the Home app's own snapshot timeout so we can fall back in time. */
+const SNAPSHOT_TIMEOUT_MS = 5_000;
+
 /**
  * Native HomeKit camera for a camera-equipped PetKit device.
  * Media path: bridge (WHEP) -> go2rtc (RTSP) -> ffmpeg -> HomeKit (SRTP).
  * The RTSP stream is auto-registered on go2rtc by the platform; snapshots
  * come from go2rtc's frame endpoint (no ffmpeg involved).
- * Video is passed through (or transcoded, see cameraVcodec); the device's
- * G.711 audio is transcoded to AAC-ELD or Opus for HomeKit. No HKSV.
+ * Video is passed through (or transcoded, see cameraVcodec). When
+ * cameraAudio is enabled, the device's G.711 audio is transcoded to AAC-ELD
+ * or Opus for HomeKit. No HKSV.
  */
 export class CameraAccessory implements CameraStreamingDelegate {
   private readonly sessions = new Map<string, ActiveSession>();
   private readonly rtspUrl: string;
   private readonly snapshotUrl: string;
+  private lastFrame: Buffer | null = null;
+  private lastFrameAt = 0;
+  private snapshotWarned = false;
+  private inFlight: Promise<Buffer> | null = null;
 
   constructor(
     private readonly platform: PetkitBridgePlatform,
@@ -115,24 +127,66 @@ export class CameraAccessory implements CameraStreamingDelegate {
     accessory.configureController(controller);
   }
 
-  async handleSnapshotRequest(
-    _request: SnapshotRequest,
-    callback: SnapshotRequestCallback,
-  ): Promise<void> {
-    try {
+  /** Fetch one frame from go2rtc, coalescing concurrent requests. */
+  private fetchFrame(): Promise<Buffer> {
+    if (this.inFlight) {
+      return this.inFlight;
+    }
+    this.inFlight = (async () => {
       const res = await fetch(this.snapshotUrl, {
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(SNAPSHOT_TIMEOUT_MS),
       });
       if (!res.ok) {
         throw new Error(`frame endpoint -> HTTP ${res.status}`);
       }
-      callback(undefined, Buffer.from(await res.arrayBuffer()));
+      return Buffer.from(await res.arrayBuffer());
+    })();
+    return this.inFlight.finally(() => {
+      this.inFlight = null;
+    });
+  }
+
+  async handleSnapshotRequest(
+    _request: SnapshotRequest,
+    callback: SnapshotRequestCallback,
+  ): Promise<void> {
+    const age = Date.now() - this.lastFrameAt;
+
+    // The Home app refreshes tiles often. A recent frame is good enough and
+    // avoids waking the device's stream for every single refresh.
+    if (this.lastFrame && age < SNAPSHOT_FRESH_MS) {
+      callback(undefined, this.lastFrame);
+      return;
+    }
+
+    try {
+      const frame = await this.fetchFrame();
+      this.lastFrame = frame;
+      this.lastFrameAt = Date.now();
+      this.snapshotWarned = false;
+      callback(undefined, frame);
     } catch (err) {
-      this.platform.log.debug(
-        '[%s] snapshot failed: %s',
-        this.accessory.displayName,
-        String(err),
-      );
+      // Falling back to the previous frame keeps the tile alive while the
+      // camera stream is still waking up (it can take several seconds).
+      if (this.lastFrame && age < SNAPSHOT_STALE_MS) {
+        this.platform.log.debug(
+          '[%s] snapshot failed (%s), serving the previous frame',
+          this.accessory.displayName,
+          String(err),
+        );
+        callback(undefined, this.lastFrame);
+        return;
+      }
+      if (!this.snapshotWarned) {
+        this.snapshotWarned = true;
+        this.platform.log.warn(
+          '[%s] cannot fetch a snapshot from go2rtc (%s). Check that go2rtc is '
+            + 'running at %s and that the camera stream is registered.',
+          this.accessory.displayName,
+          String(err),
+          this.platform.go2rtcUrl,
+        );
+      }
       callback(err as Error);
     }
   }
@@ -249,8 +303,6 @@ export class CameraAccessory implements CameraStreamingDelegate {
           this.accessory.displayName, v.width, v.height, vcodec,
           wantAudio ? `${a.codec} ${a.sample_rate}kHz` : 'off',
         );
-        // The child process inherits the parent's environment by default, so
-        // nothing needs to be passed here.
         const proc = spawn(this.platform.ffmpegPath, args);
         proc.stderr?.on('data', (d: Buffer) => {
           // ffmpeg runs with -loglevel error, so anything here is a real
@@ -260,8 +312,8 @@ export class CameraAccessory implements CameraStreamingDelegate {
         });
         proc.on('error', (err) => {
           this.platform.log.error(
-            '[%s] ffmpeg failed to start (%s). Is ffmpeg installed / the ' +
-              '"ffmpegPath" config correct?',
+            '[%s] ffmpeg failed to start (%s). Check that ffmpeg is installed ' +
+              'and that "ffmpegPath" is correct.',
             this.accessory.displayName, String(err),
           );
         });
@@ -311,7 +363,7 @@ export class CameraAccessory implements CameraStreamingDelegate {
       }
       case 'reconfigure':
       default:
-        // v1: keep streaming with the original parameters.
+        // Reconfiguration is not supported: keep the original parameters.
         callback();
         break;
     }

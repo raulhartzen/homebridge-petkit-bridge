@@ -3,6 +3,33 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.3.0] - 2026-12-17
+
+### Added
+- The settings screen shows the bridge version, as reported by petkit-bridge
+  1.6.0 and later.
+- `feedAmountHopper1` (default 1) and `feedAmountHopper2` (default 0): amounts
+  the Feed switch dispenses from each hopper of a dual-hopper feeder (d4s,
+  d4sh). 0 skips that hopper. Requires bridge 1.6.0 or newer.
+
+### Fixed
+- Dual-hopper feeders (d4s, d4sh): the Feed switch now sends `amount1`/`amount2`
+  instead of `amount`, which the bridge rejected. With a bridge older than
+  1.6.0, the log now says that the bridge needs updating instead of suggesting
+  a different `feedAmount`.
+- The retry after a rejected amount now replaces only the invalid values and
+  names the setting to change.
+- Camera snapshots no longer time out while the stream is starting: the last
+  frame is reused for 10 seconds and served as a fallback for up to 5 minutes,
+  and concurrent requests share one fetch. A snapshot that cannot be fetched
+  is logged once as a warning instead of at debug level on every attempt.
+
+### Changed
+- "Feed All" no longer counts dual-hopper feeders, which the bridge skips. With
+  one single-hopper and one dual-hopper feeder, the Feed All switch is removed,
+  and so are automations that use it. The settings screen summary counts the
+  same way.
+
 ## [1.2.0] - 2026-09-18
 
 ### Added
@@ -11,7 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   cameras without a running go2rtc is reported straight away instead of only
   showing up in the logs.
 - After a successful test, the settings screen lists what will actually be
-  created in the Home app — how many switches, sensors and cameras — and which
+  created in the Home app (how many switches, sensors and cameras) and which
   devices the configurable names apply to.
 
 ### Changed
@@ -26,7 +53,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   its LAN addresses, and fills in the Bridge URL by itself. A **Search again**
   button repeats the search.
 - When no bridge is found, the settings screen shows the commands to install
-  it, so there is no need to go looking for the documentation first.
+  it.
 - A rejected token now explains where to find the right one (`BRIDGE_TOKEN` in
   the bridge's `.env`), and an unreachable bridge says what to check.
 
@@ -44,8 +71,8 @@ will only change in a backwards-compatible way from here on.
 ### Added
 - Experimental audio in native HomeKit cameras, off by default. Set
   `cameraAudio` to `aac` (AAC-ELD) or `opus` to add the device's audio to the
-  live view. Requires petkit-bridge v1.4.0 or newer with
-  `PETKIT_CAMERA_AUDIO=1`.
+  live view. Requires petkit-bridge 1.4.0 or newer (audio is on by default
+  there, unless `PETKIT_CAMERA_AUDIO=0`).
 - Audio is streamed by a separate ffmpeg process, so a stalling audio track
   can no longer block the video output.
 - ffmpeg errors are now logged at warning level (previously debug only).
@@ -54,7 +81,7 @@ will only change in a backwards-compatible way from here on.
   `@homebridge/plugin-ui-utils` as the plugin's only runtime dependency.
 
 ### Known limitation
-- On the maintainer's setup (Yumshare feeders) the audio stream is negotiated
+- In testing with Yumshare Solo (d4h) feeders, the audio stream is negotiated
   and encoded without errors, but no sound reaches the Home app yet. Leaving
   `cameraAudio` off gives the 0.6.x behaviour. Reports from other PetKit
   models are welcome.
@@ -79,7 +106,7 @@ will only change in a backwards-compatible way from here on.
 ## [0.6.0] - 2026-07-29
 
 ### Added
-- **Native HomeKit cameras** (`enableCameras`, default off — experimental):
+- **Native HomeKit cameras** (`enableCameras`, default off, experimental):
   camera-equipped devices are exposed as HomeKit cameras with live view in
   the Home app. The plugin auto-registers each device's WHEP stream on
   go2rtc via its API (nothing to add to `go2rtc.yaml`) and streams to
@@ -99,11 +126,11 @@ will only change in a backwards-compatible way from here on.
 
 ### Added
 - **Pet activity sensors** (`enablePetSensors`, default on): a Motion
-  Sensor per pet — auto-discovered from your PetKit account — fires when
+  Sensor per pet (auto-discovered from your PetKit account) fires when
   that pet uses the litter box, with the visit weight in the log.
   Enables notifications and automations per pet.
-- **Meal sensors** (`enableMealSensors`, `mealSensorName`): camera feeders
-  get a Motion Sensor fired when an eating session is detected. If PetKit
+- **Meal sensors** (`enableMealSensors`, `mealSensorName`): each feeder
+  gets a Motion Sensor fired when an eating session is detected. If PetKit
   pet detection is enabled on the feeder, attributed meals also fire the
   pet's own sensor.
 - `motionResetSeconds` config: how long sensors stay triggered (default 30).
@@ -111,8 +138,8 @@ will only change in a backwards-compatible way from here on.
 
 ### Notes
 - Events are polled with `pollInterval`, so sensors fire up to ~1 minute
-  after the physical event — designed for notifications and automations,
-  not for real-time presence.
+  after the physical event. They are meant for notifications and
+  automations, not for real-time presence.
 - History is never replayed: only events newer than plugin startup fire.
 
 ## [0.4.0] - 2026-07-29
@@ -150,10 +177,8 @@ will only change in a backwards-compatible way from here on.
 - **Discovery retry with exponential backoff** (30s → 60s → 120s → 240s,
   then every 5 minutes): if petkit-bridge is unreachable when Homebridge
   starts (e.g. boot-order race after a power outage), the plugin no longer
-  gives up until a manual restart — accessories appear as soon as the
-  bridge is back. Completes the end-to-end self-healing design: the bridge
-  already recovers its cloud session on its own; now the plugin recovers
-  its connection to the bridge on its own too.
+  gives up until a manual restart: accessories appear as soon as the
+  bridge is back.
 
 ## [0.2.1] - 2026-07-28
 
@@ -169,8 +194,8 @@ Compliance fixes for the Homebridge verification automated checks
 
 ## [0.2.0] - 2026-07-28
 
-**Status promoted from alpha to beta** — all features field-tested on real
-hardware: Yumshare (dual hopper), Puramax 2, two Eversweet fountains.
+**Status promoted from alpha to beta**: all features field-tested on a
+Yumshare Solo (d4h) feeder, a Puramax 2 litter box and Eversweet fountains.
 
 ### Fixed
 - Maintenance switch is now properly stateful: optimistic state update on
@@ -187,7 +212,7 @@ hardware: Yumshare (dual hopper), Puramax 2, two Eversweet fountains.
 - README: universal explanation of where the bridge token comes from,
   regardless of how petkit-bridge was deployed.
 
-## [0.1.4] - 2026-07-28 *(unpublished, folded into 0.2.0)*
+## [0.1.4] - 2026-07-28
 
 Internal iteration during field testing.
 
